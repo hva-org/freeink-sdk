@@ -22,8 +22,8 @@ where [Verification](#verification) says otherwise.
 | CX25601N charger, 0x6B | Charging state and USB-input presence (read only) |
 | PCF8563, 0x51 | Rtc |
 | SC7A20H, 0x19 | [Imu](metalio-accelerometer.md): XYZ acceleration; accelerometer only, no gyroscope |
-| Warm/cool frontlight | FrontlightManager: two 10-bit LEDC channels, vendor output cap and mix |
-| Motor on TCA9555 P0.3 | [HapticManager](haptics.md): on/off pulses and patterns |
+| Warm/cool frontlight | FrontlightManager: two 10-bit LEDC channels, full duty range and vendor warm/cool mix |
+| Motor on TCA9555 P0.3 | [HapticManager](haptics.md): three software PWM drive levels, pulses and patterns |
 
 Touch, RTC, haptics, IMU, frontlight, the battery gauge and SDMMC enable
 automatically. Set `USE_BLOCK_DEVICE_INTERFACE=1` for SdFat's SDMMC
@@ -69,8 +69,10 @@ not drive, it supplies the TPS65185, which stops answering at 0x68 when the
 rail is low. The idle modem on it costs about 11 mA.
 
 To sleep, finish display and storage work, call `display.deepSleep()`, then
-`metalioplus::powerOff()`. As in the vendor firmware it toggles the
-power-switch line until the switch chip cuts power, with USB connected too; a
+`metalioplus::powerOff()`. `deepSleep()` redraws the sleep image with GC16 on
+every pixel unless it was already drawn that way (a Full or Half frame, or a
+16-level image drawn with `fast` false and no calibration table). As in the
+vendor firmware, `powerOff()` toggles the power-switch line until the switch chip cuts power, with USB connected too; a
 power-key press then cold-boots the board, so after a successful cut every wake
 is a power-on reset. Plugging USB in does not turn it back on.
 
@@ -105,16 +107,15 @@ libs/display/epdiy`.
 
 | Mode | Waveform |
 |---|---|
-| Full | Black/white clear cycles, then GC16 on every pixel from white (the vendor's deep clean) |
-| Half | GC16 on every pixel, unchanged ones included, which cleans the residue DU leaves |
+| Full | GC16 on every pixel, unchanged ones included; the table drives a pixel that stays white or black through the other color and back, so no separate clear runs |
+| Half | Same as Full |
 | Fast | DU on changed pixels; a change over a quarter of the screen runs GC16 on the changed pixels, because DU leaves a ghost |
 | Grayscale overlay | Two extra grey levels (EPDiy levels 3 and 5) written into the front buffer, drawn with GC16 on the changed pixels |
 | 16-level image | `displayGray16Image()`: GC16 on every pixel, or on the changed pixels when `fast` |
 
-At `begin()` the driver clears the glass with three black/white cycles, as the
-vendor firmware does, and the first frame after that drives every pixel with
-GC16 (as Half) whatever the consumer requests: a differential first frame never
-drives pixels that stay white, which left a ghost of the sleep image. A Fast
+`begin()` does not touch the glass. The first frame after it drives every pixel
+whatever the consumer requests: a differential first frame never drives pixels
+that stay white, which left a ghost of the sleep image. A Fast
 frame that changes nothing is skipped without powering the panel. The TPS65185
 rails are dropped after every frame. Consumers should request Half when leaving
 grey content (a book page): a changed-pixels update left a ghost of the book in
@@ -156,12 +157,25 @@ while the others clear, the two ending together. Freshly driven white is brighte
 than white left alone, so without a top-up the areas a screen change clears
 stand out against the rest. With the table in use a changed pixel is cleared
 to white and then driven to its level and unchanged grays are not driven, so each level's
-appearance depends on its own numbers alone. A clean (not fast) image is drawn
-from a cleared white screen. So is the first image after an every-pixel frame of
-the built-in table (the first frame after `begin()`, a Half or Full B/W frame):
-that ink is driven deeper than the table's clearing reaches and would otherwise
-stay as a ghost. A table longer than 64 frames is
-refused.
+appearance depends on its own numbers alone. With nonzero timing, a gray turning
+black (level 15) is the exception: it is driven black directly, ending with the
+clearing like a pixel that was white, so it skips the clear and the redraw. On the
+Metalio E-Ink4-Plus, black reached this way from either edge level measured within
+a point of black drawn from white. A clean (not fast) image is drawn
+from white after one black/white clear cycle. The first image after an every-pixel frame of
+the built-in table (a Full or Half B/W frame, such as a boot splash, a book page or the
+sleep image) is drawn from that frame as recorded instead, because its ink is driven
+deeper than the table's clearing alone reaches: a fast image as an ordinary calibrated
+change from it, a clean image as one clear cycle after which a pixel with ink to show is
+drawn from white and a pixel turning white is cleared from its recorded level (drawing the
+whole change from the record after the clear left pixels whose level matched the old frame
+undrawn, which burned a book page's text into a dithered cover). Measured on the
+Metalio E-Ink4-Plus against a ghost-free photo of the same screen, a redraw from white
+after the clear cycle left a splash's large black areas about 2.5% lighter than its white
+ones and a book page's text faintly darker; the calibrated change cut the splash ghost to
+about 1%, and the clear cycle followed by the change left no visible text. If the last
+frame failed, the glass may not match the record and the image is drawn from white after
+the clear cycle. A table longer than 64 frames is refused.
 `getGray16Levels()` returns the numbers in use, or, before any are set, the
 ones read out of the balanced GC table: its pushes from white to each level and
 the white pushes of its transition back to white (that table also pushes toward
@@ -223,13 +237,11 @@ the 0x1F bit was found by logging the registers across an unplug.
 ## Frontlight
 
 Two LEDC channels drive the warm and cool strings at the vendor's 20 kHz,
-10-bit PWM settings. Output remains capped at 10% duty (`maxPermille = 100`),
-with the vendor's saturating mix: each channel runs at the brightness duty
-scaled by min(1, 2 × its share), so neutral lights both strings fully.
-The SDK retains its perceptual brightness curve and minimum duty
-(`minHoldPermille = 10`); these differ from the vendor's linear brightness ramp.
-The cap leaves about 100 PWM steps, so adjacent low brightness settings can
-share a duty. Colour and low-brightness behavior need hardware verification.
+10-bit PWM settings, over the full duty range. The percent slider follows the SDK's perceptual
+curve. At neutral warmth, 0% turns both strings off, 1% requests one PWM count
+per string, and 100% requests all 1023 counts per string. Moving toward warm
+or cool fades the opposite string. Minimum visible output and sustained
+full-brightness operation need hardware verification.
 `FREEINK_FRONTLIGHT_LS` is not supported here
 yet: the S31's LEDC has no RC_FAST source, and light sleep is not usable.
 
