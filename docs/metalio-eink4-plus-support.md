@@ -117,8 +117,9 @@ libs/display/epdiy`.
 whatever the consumer requests: a differential first frame never drives pixels
 that stay white, which left a ghost of the sleep image. A Fast
 frame that changes nothing is skipped without powering the panel. The TPS65185
-rails are dropped after every frame, as in the vendor firmware, so VCOM never
-stays on the glass between frames; each frame pays the ~85 ms power-up. A host
+rails are dropped after every frame, as in the vendor firmware
+(CloudZao/Metalio-E-INK4-Plus, `epd_refresh.cc`), so VCOM is not left on the
+glass between frames; each frame pays the ~85 ms power-up. A host
 test (`run_epdiy_sleep.py`) checks this. Consumers should request Half when leaving
 grey content (a book page): a changed-pixels update left a ghost of the book in
 Home's grey areas.

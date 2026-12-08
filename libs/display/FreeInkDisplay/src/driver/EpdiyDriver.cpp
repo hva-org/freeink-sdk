@@ -52,8 +52,9 @@ bool g_basePending = false;
 RefreshMode g_baseMode = RefreshMode::Fast;
 
 // drawFront() drops the TPS65185 rails after every frame, as the vendor
-// firmware does, so VCOM is never left on the glass between frames. The lock
-// keeps deepSleep() from powering off during a frame.
+// firmware does (CloudZao/Metalio-E-INK4-Plus, epd_refresh.cc), so VCOM is not
+// left on the glass between frames. The lock keeps deepSleep() from powering
+// off during a frame.
 SemaphoreHandle_t g_powerLock = nullptr;
 
 // One 1-bpp byte (MSB = leftmost pixel, set = white) as four 4-bpp bytes.
