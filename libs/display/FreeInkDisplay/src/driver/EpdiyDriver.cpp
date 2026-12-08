@@ -51,26 +51,10 @@ bool g_glassMatchesFront = false;
 bool g_basePending = false;
 RefreshMode g_baseMode = RefreshMode::Fast;
 
-// The TPS65185 rails stay up this long after a frame, so frames in quick
-// succession (typing, list scrolling) skip the ~85 ms power-up. EPDiy advises
-// against holding VCOM on the glass, so the hold is kept short.
-constexpr uint64_t kPowerHoldUs = 1000 * 1000;
-bool g_powered = false;
-esp_timer_handle_t g_powerOffTimer = nullptr;
+// drawFront() drops the TPS65185 rails after every frame, as the vendor
+// firmware does, so VCOM is never left on the glass between frames. The lock
+// keeps deepSleep() from powering off during a frame.
 SemaphoreHandle_t g_powerLock = nullptr;
-
-void powerOffLocked() {
-  if (g_powerOffTimer) esp_timer_stop(g_powerOffTimer);
-  if (g_powered) epd_poweroff();
-  g_powered = false;
-}
-
-void powerOffTimerFired(void*) {
-  // A frame in progress holds the lock and re-arms the timer when it ends.
-  if (xSemaphoreTake(g_powerLock, 0) != pdTRUE) return;
-  powerOffLocked();
-  xSemaphoreGive(g_powerLock);
-}
 
 // One 1-bpp byte (MSB = leftmost pixel, set = white) as four 4-bpp bytes.
 // EPDiy stores the even pixel in the low nibble.
@@ -189,15 +173,11 @@ enum class Draw : uint8_t {
 void drawFront(Draw how) {
   xSemaphoreTake(g_powerLock, portMAX_DELAY);
   const int64_t startUs = esp_timer_get_time();
-  esp_timer_stop(g_powerOffTimer);
-  if (!g_powered) {
-    epd_poweron();
-    g_powered = true;
-  }
+  epd_poweron();
   const int64_t poweredUs = esp_timer_get_time();
   if (!metalioplus::panelPowerGood()) {
     LOG_ERR(TAG, "panel power failed; frame not drawn");
-    powerOffLocked();
+    epd_poweroff();
     g_glassMatchesFront = false;
     xSemaphoreGive(g_powerLock);
     return;
@@ -255,8 +235,7 @@ void drawFront(Draw how) {
     // Still failing: drive every pixel on the next frame.
     if (err != EPD_DRAW_SUCCESS) g_resyncPending = true;
   }
-  // The rails drop kPowerHoldUs after the last frame (see kPowerHoldUs).
-  esp_timer_start_once(g_powerOffTimer, kPowerHoldUs);
+  epd_poweroff();  // after every frame (see g_powerLock)
   static const char* const kDrawNames[] = {"GC16 reinforced", "GC16 all", "tuned", "tuned clean",
                                            "tuned clean from front"};
   const int64_t endUs = esp_timer_get_time();
@@ -289,8 +268,6 @@ void EpdiyDriver::begin(EpdBus& bus) {
   g_started = true;
   buildExpandTable();
   g_powerLock = xSemaphoreCreateMutex();
-  const esp_timer_create_args_t timerArgs = {.callback = powerOffTimerFired, .name = "epd_power_off"};
-  esp_timer_create(&timerArgs, &g_powerOffTimer);
   // EPD_LUT_64K selects the S31 pixel-pair lookup; the 1K lookup underruns the
   // LCD stream on this panel (see libs/display/Epdiy/NOTICE.md).
   epd_init(&metalioplus::epdBoard(), &E0470A14_AF, EPD_LUT_64K);
@@ -320,8 +297,9 @@ void EpdiyDriver::deepSleep(EpdBus& bus) {
   // Redraw the completed sleep image on every pixel, unless it already was.
   if (g_started && g_glassMatchesFront && !g_deepInk) drawFront(Draw::Gc16All);
   if (!g_started) return;
+  // drawFront() already dropped the rails; this retries a lost expander write.
   xSemaphoreTake(g_powerLock, portMAX_DELAY);
-  powerOffLocked();
+  epd_poweroff();
   xSemaphoreGive(g_powerLock);
 }
 
