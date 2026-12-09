@@ -37,7 +37,6 @@ constexpr uint8_t SGM41562_REG_STATUS = 0x08;      // CHRG_STAT [4:3]; bit 1 = i
 constexpr uint8_t SGM41562_REG_BATFET = 0x06;      // bit 5 = BATFET off (ship mode)
 constexpr uint8_t CX25601N_REG_STATUS = 0x1E;      // CHG_STAT [4:3] (vendor driver)
 constexpr uint8_t CX25601N_REG_FAULT = 0x1F;       // bit 7 set while VBUS is absent (measured)
-
 // Awinic AW32001 (some retail Picco units, in place of the SGM41562 at 0x03).
 // Datasheet AW32001A V1.0: 7-bit address 0x49; REG0A chip ID (reset value 0x49);
 // REG08 system status with CHG_STAT [4:3] and PG_STAT bit 1, the same layout the
@@ -571,7 +570,7 @@ uint8_t chargerStatusReg() {
       return BQ25896_REG_STATUS;
     case BoardConfig::ChargerType::Cx25601n:
       return CX25601N_REG_STATUS;
-    default:  // SGM41562 and AW32001: REG08
+    default:  // Sgm41562, Aw32001: REG08
       return SGM41562_REG_STATUS;
   }
 }

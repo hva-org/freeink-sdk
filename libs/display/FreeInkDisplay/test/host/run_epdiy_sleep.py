@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the production frame power cycle and sleep cleanup with recording panel stubs."""
+"""Exercise the production frame power cycle, sleep cleanup and draw waveform selection with recording stubs."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -17,20 +17,27 @@ code=r"""
 #include <cstdio>
 #include <string>
 using EpdWaveform=int;
+// The sliced namespace block references the epdiy geometry rect.
+struct EpdRect { int x; int y; int width; int height; };
+enum class RefreshMode {Full,Half,Fast};
 struct EpdiyHighlevelState {uint8_t* front_fb; uint8_t* back_fb;};
 static uint8_t frontFb[4],backFb[4];
 static EpdiyHighlevelState g_hl{frontFb,backFb};
-static int MY_WAVEFORM,fastWave;
+static int MY_WAVEFORM,fastWave,shortDWave;
+static int lastMode;
 static bool g_started=true,g_glassMatchesFront=true,g_resyncPending,g_deepInk,g_builtinInk,powerGood=true;
+static bool g_firstFrameAllPixels,g_grayApprox,g_tuned;
+constexpr uint32_t kLargeChangeDivisor = 4;
 static std::string calls;
 static const EpdWaveform* selected;
 enum EpdDrawError {EPD_DRAW_SUCCESS=0, EPD_DRAW_EMPTY_LINE_QUEUE=1, FAILED=2};
 static EpdDrawError clearError=EPD_DRAW_SUCCESS,drawError=EPD_DRAW_SUCCESS;
 #define LOG_INF(tag, ...) ((void)std::printf(__VA_ARGS__))
 #define LOG_ERR(...) ((void)0)
-static constexpr int MODE_GC16=0;
-// FreeRTOS mutex: never taken twice, always given back.
-using SemaphoreHandle_t=int*;
+static constexpr int MODE_GC16=0,MODE_DU=1;
+// FreeRTOS: the power lock is never taken twice and always given back. No
+// pass is ever in flight here, so waitPass() never takes the pass semaphore.
+using SemaphoreHandle_t=int*; using BaseType_t=int;
 static constexpr int pdTRUE=1;
 static constexpr unsigned portMAX_DELAY=~0u;
 static int lockDepth;
@@ -48,19 +55,30 @@ static int epd_ambient_temperature(){return 25;}
 static int epd_width(){return 4;}
 static int epd_height(){return 2;}
 static const EpdWaveform* my_waveform_fast(){return &fastWave;}
+static const EpdWaveform* my_waveform_short_du(){return &shortDWave;}
 static void epd_hl_waveform(EpdiyHighlevelState*,const EpdWaveform* wave){selected=wave;}
 static EpdDrawError epd_hl_update_screen_full(EpdiyHighlevelState*,int,int){calls+='D';return drawError;}
-static EpdDrawError epd_hl_update_screen(EpdiyHighlevelState*,int,int){calls+='D';return drawError;}
+static EpdDrawError epd_hl_update_screen(EpdiyHighlevelState*,int mode,int){calls+='D';lastMode=mode;return drawError;}
 static EpdDrawError epd_hl_update_screen_from_white(EpdiyHighlevelState*,int,int){calls+='R';return drawError;}
+static EpdDrawError epd_hl_update_window(EpdiyHighlevelState*,int mode,int,EpdRect){calls+='W';lastMode=mode;return drawError;}
 static EpdDrawError epd_clear_once_checked(){calls+='C';return clearError;}
 static int epd_last_leading_skip(){return 0;}
 static int epd_last_trailing_skip(){return 0;}
+// The pass task never runs on the host.
+using TaskHandle_t=void*; using UBaseType_t=unsigned;
+#define pdPASS 1
+#define pdMS_TO_TICKS(x) (x)
+static SemaphoreHandle_t xSemaphoreCreateBinary(){static int token;return &token;}
+static void vSemaphoreDelete(SemaphoreHandle_t){}
+static void xTaskNotifyGive(TaskHandle_t){}
+static int ulTaskNotifyTake(int,unsigned){return 0;}
+static BaseType_t xTaskCreatePinnedToCore(void(*)(void*),const char*,int,void*,UBaseType_t,TaskHandle_t*,UBaseType_t){return 1;}
 struct EpdBus {};
 struct EpdiyDriver {void deepSleep(EpdBus&);};
 """+s[p:q]+s[a:b]+s[c:d]+r"""
 // One frame of each kind: the rails come up once and drop once, with the lock released.
-static void frame(Draw how,const char* expected){
- calls.clear();drawFront(how);
+static void frame(Draw how,const char* expected,const EpdRect* window=nullptr){
+ calls.clear();drawFront(how,false,window);
  if(calls!=expected){std::fprintf(stderr,"draw %d: got %s, expected %s\n",static_cast<int>(how),calls.c_str(),expected);assert(false);}
  assert(lockDepth==0);
 }
@@ -71,8 +89,14 @@ int main(){
  frame(Draw::Tuned,"+D-");
  frame(Draw::TunedClean,"+CR-");
  frame(Draw::TunedCleanFromFront,"+CD-");
+ // Interactive small changes draw with the short DU table, not the 20-phase stock mode.
+ frame(Draw::Du,"+D-");assert(selected==&shortDWave && lastMode==MODE_DU && g_glassMatchesFront);
+ const EpdRect window{0,0,4,1};
+ frame(Draw::Du,"+W-",&window);assert(selected==&shortDWave && lastMode==MODE_DU);
+ frame(Draw::Tuned,"+W-",&window);assert(lastMode==MODE_GC16);
  // Frames in quick succession each power up and down: no rails held between them.
- calls.clear();drawFront(Draw::Gc16Reinforced);drawFront(Draw::Gc16Reinforced);assert(calls=="+D-+D-");
+ calls.clear();drawFront(Draw::Gc16Reinforced);drawFront(Draw::Du);drawFront(Draw::Du,false,&window);
+ assert(calls=="+D-+D-+W-");
  // A line-stream fault redraws inside the same power cycle, then asks for a resync.
  drawError=EPD_DRAW_EMPTY_LINE_QUEUE;g_resyncPending=false;
  frame(Draw::Gc16Reinforced,"+DD-");assert(g_resyncPending && !g_glassMatchesFront);
@@ -90,7 +114,7 @@ int main(){
  assert(calls=="+D--" && !g_glassMatchesFront);
  calls.clear();g_deepInk=true;g_glassMatchesFront=true;drawError=EPD_DRAW_SUCCESS;driver.deepSleep(bus);
  assert(calls=="-" && lockDepth==0);
- puts("Every frame powers the rails up and drops them after; sleep redraws every pixel once, failures handled");
+ puts("Every frame (DU and window passes too) powers the rails up and drops them after; sleep redraws every pixel once, failures handled");
 }
 """
 with tempfile.TemporaryDirectory(prefix="epdiy-sleep-") as tmp:
