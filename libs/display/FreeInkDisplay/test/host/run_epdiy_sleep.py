@@ -72,7 +72,10 @@ static SemaphoreHandle_t xSemaphoreCreateBinary(){static int token;return &token
 static void vSemaphoreDelete(SemaphoreHandle_t){}
 static void xTaskNotifyGive(TaskHandle_t){}
 static int ulTaskNotifyTake(int,unsigned){return 0;}
-static BaseType_t xTaskCreatePinnedToCore(void(*)(void*),const char*,int,void*,UBaseType_t,TaskHandle_t*,UBaseType_t){return 1;}
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+static int taskCore=-1;static unsigned taskCaps=0;
+static BaseType_t xTaskCreatePinnedToCoreWithCaps(void(*)(void*),const char*,int,void*,UBaseType_t,TaskHandle_t*,int core,unsigned caps){taskCore=core;taskCaps=caps;return 1;}
 struct EpdBus {};
 struct EpdiyDriver {void deepSleep(EpdBus&);};
 """+s[p:q]+s[a:b]+s[c:d]+r"""
@@ -114,7 +117,9 @@ int main(){
  assert(calls=="+D--" && !g_glassMatchesFront);
  calls.clear();g_deepInk=true;g_glassMatchesFront=true;drawError=EPD_DRAW_SUCCESS;driver.deepSleep(bus);
  assert(calls=="-" && lockDepth==0);
- puts("Every frame (DU and window passes too) powers the rails up and drops them after; sleep redraws every pixel once, failures handled");
+ // EchoPoint: the pass task runs on core 1, away from the audio tasks, with its stack in PSRAM.
+ assert(ensurePassTask() && taskCore==1 && (taskCaps&MALLOC_CAP_SPIRAM));
+ puts("Every frame (DU and window passes too) powers the rails up and drops them after; sleep redraws every pixel once, failures handled; the pass task runs on core 1 with a PSRAM stack");
 }
 """
 with tempfile.TemporaryDirectory(prefix="epdiy-sleep-") as tmp:

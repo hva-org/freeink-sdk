@@ -85,7 +85,9 @@ static void xSemaphoreGive(SemaphoreHandle_t h){if(h==(void*)1)return;if(semToke
 static void completeQueuedPass(){g_passInFlight=false;xSemaphoreGive((void*)2);}
 static void xTaskNotifyGive(TaskHandle_t){}
 static int ulTaskNotifyTake(int,int){return 0;}
-static BaseType_t xTaskCreatePinnedToCore(void(*)(void*),const char*,int,void*,UBaseType_t,TaskHandle_t*,UBaseType_t){return taskCreateOk;}
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+static BaseType_t xTaskCreatePinnedToCoreWithCaps(void(*)(void*),const char*,int,void*,UBaseType_t,TaskHandle_t*,int,unsigned){return taskCreateOk;}
 static SemaphoreHandle_t g_powerLock=(void*)1;  // mutex: take always succeeds on the host
 struct Geometry {uint32_t bufferSize;};
 struct EpdiyDriver {
